@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1
+
+- Fixed the Compliant switch covering the List Error count when the window is narrow.
+- Fixed the uneven gaps between the Compliant, Non-Compliant and Pending switches when the window is narrow.
+- When the window is too narrow for one line, the List Error count now moves under the Entries count.
+
 ## 1.6.0
 
 - The toolbar buttons and the search box now have sharp matching icons in place of the old Windows ones.

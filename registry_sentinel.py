@@ -5,6 +5,7 @@ import csv
 import ctypes
 import fnmatch
 import logging
+import math
 from logging.handlers import RotatingFileHandler
 import os
 import re
@@ -64,6 +65,7 @@ from PyQt6.QtGui import (
     QPixmap,
     QPolygon,
     QShortcut,
+    QTextDocument,
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -75,6 +77,8 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -96,7 +100,7 @@ from PyQt6.QtWidgets import (
 
 
 LOG_FILENAME = "sentinel.log"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 logger = logging.getLogger(__name__)
 _qt_logger = logging.getLogger("PyQt6")
 
@@ -2842,17 +2846,27 @@ class ToggleSwitch(QWidget):
 
         self._min_width = 0
         self.setFixedHeight(24)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._update_size()
 
     def _base_width(self) -> int:
         return 2 * self._padding + self._switch_width
 
     def _update_size(self) -> None:
-        width = self._calc_width()
-        if width > self._min_width:
-            self._min_width = width
-        self.setFixedWidth(self._min_width)
+        self._min_width = max(self._min_width, self._calc_width())
         self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._min_width, self.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self._content_width(), self.height())
+
+    def _content_width(self) -> int:
+        base = self._base_width()
+        if not self._text:
+            return base
+        return base + QFontMetrics(self._font).horizontalAdvance(self._text)
 
     def _calc_width(self) -> int:
         base = self._base_width()
@@ -2943,7 +2957,7 @@ class ToggleSwitch(QWidget):
             painter.setPen(QPen(text_color))
             painter.setFont(self._font)
             text_x = switch_x + self._switch_width + self._padding
-            text_rect = QRect(text_x, 0, self.width() - text_x - self._tail_padding, self.height())
+            text_rect = QRect(text_x, 0, self.width() - text_x, self.height())
             painter.drawText(
                 text_rect,
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -2977,9 +2991,166 @@ class ToggleSwitch(QWidget):
         total = base if not self._text else base + self._padding + text_width + self._tail_padding
         if total > self._min_width:
             self._min_width = total
-            self.setFixedWidth(self._min_width)
             self.updateGeometry()
         self.update()
+
+
+class FooterEntriesLabel(QLabel):
+    def __init__(self, summary: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self._summary = summary
+        self._errors = ""
+        self._stacked = False
+        self._reserved_width = 0
+        self._widths: dict[tuple[str, str], int] = {}
+        self.setText(self._markup(False))
+
+    def set_counts(self, summary: str, errors: str = "") -> None:
+        if (summary, errors) == (self._summary, self._errors):
+            return
+        self._summary = summary
+        self._errors = errors
+        self._widths.clear()
+        self.setText(self._markup(self._stacked))
+        self.updateGeometry()
+
+    def reserve_width(self, width: int) -> None:
+        self._reserved_width = width
+        self.updateGeometry()
+
+    def set_stacked(self, stacked: bool) -> None:
+        if stacked != self._stacked:
+            self._stacked = stacked
+            self.setText(self._markup(stacked))
+
+    def line_width(self) -> int:
+        return self._markup_width(False)
+
+    def stacked_width(self) -> int:
+        return self._markup_width(True)
+
+    def sizeHint(self) -> QSize:
+        return QSize(max(self._reserved_width, self.line_width()), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.stacked_width(), super().minimumSizeHint().height())
+
+    def _markup(self, stacked: bool) -> str:
+        if not self._errors:
+            return self._summary
+        joint = "<br>" if stacked else " · "
+        return f'{self._summary}{joint}<span style="color:{MISMATCH_COLOR}">{self._errors}</span>'
+
+    def _markup_width(self, stacked: bool) -> int:
+        markup = self._markup(stacked)
+        key = (markup, self.font().key())
+        if key not in self._widths:
+            document = QTextDocument()
+            document.setDefaultFont(self.font())
+            document.setDocumentMargin(0)
+            document.setHtml(markup)
+            self._widths[key] = math.ceil(document.idealWidth())
+        return self._widths[key]
+
+
+class FooterCountsLayout(QLayout):
+    def __init__(self, label: FooterEntriesLabel, gap: int, min_gap: int, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._gap = gap
+        self._min_gap = min_gap
+        self._items: list[QLayoutItem] = []
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+        self.invalidate()
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:
+        if not 0 <= index < len(self._items):
+            return None
+        item = self._items.pop(index)
+        self.invalidate()
+        return item
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def sizeHint(self) -> QSize:
+        return self._total([item.sizeHint() for item in self._shown()], self._gap)
+
+    def minimumSize(self) -> QSize:
+        return self._total([item.minimumSize() for item in self._shown()], self._min_gap)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        items = self._shown()
+        if not items:
+            return
+        area = self.contentsRect()
+        joints = len(items) - 1
+        ceilings = [item.sizeHint().width() for item in items]
+        floors = [self._floor(item, stacked=False) for item in items]
+        gap = self._gap
+        stacked = False
+        if sum(ceilings) + joints * gap <= area.width():
+            widths = ceilings
+        else:
+            if sum(floors) + joints * gap > area.width():
+                stacked = True
+                floors = [self._floor(item, stacked=True) for item in items]
+                if joints:
+                    spare = (area.width() - sum(floors)) // joints
+                    gap = max(self._min_gap, min(self._gap, spare))
+            widths = _fill_evenly(floors, ceilings, area.width() - joints * gap)
+        self._label.set_stacked(stacked)
+        x = area.x()
+        for item, width in zip(items, widths):
+            item.setGeometry(QRect(x, area.y(), width, area.height()))
+            x += width + gap
+
+    def _shown(self) -> list[QLayoutItem]:
+        return [item for item in self._items if not item.isEmpty()]
+
+    def _floor(self, item: QLayoutItem, *, stacked: bool) -> int:
+        if item.widget() is self._label:
+            return self._label.stacked_width() if stacked else self._label.line_width()
+        return item.minimumSize().width()
+
+    def _total(self, sizes: list[QSize], gap: int) -> QSize:
+        margins = self.contentsMargins()
+        width = sum(size.width() for size in sizes) + gap * max(len(sizes) - 1, 0)
+        height = max((size.height() for size in sizes), default=0)
+        return QSize(
+            width + margins.left() + margins.right(),
+            height + margins.top() + margins.bottom(),
+        )
+
+
+def _fill_evenly(floors: Sequence[int], ceilings: Sequence[int], total: int) -> list[int]:
+    widths = list(floors)
+    spare = total - sum(widths)
+    growing = [index for index, ceiling in enumerate(ceilings) if ceiling > widths[index]]
+    while spare > 0 and growing:
+        share, rest = divmod(spare, len(growing))
+        if not share:
+            for index in growing[:rest]:
+                widths[index] += 1
+            break
+        for index in list(growing):
+            grant = min(share, ceilings[index] - widths[index])
+            widths[index] += grant
+            spare -= grant
+            if widths[index] >= ceilings[index]:
+                growing.remove(index)
+    return widths
 
 
 class StyledDelegate(QStyledItemDelegate):
@@ -3501,24 +3672,16 @@ class RegistrySentinel(QMainWindow):
 
         toggle_container = QFrame()
         toggle_container.setObjectName("toggleContainer")
-        toggle_layout = QHBoxLayout(toggle_container)
-        toggle_layout.setContentsMargins(0, 0, 0, 0)
-        toggle_layout.setSpacing(0)
-        toggle_gap = 16
-        toggle_container.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        toggle_container.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
 
-        self._footer_entries_label = QLabel("Entries: 0")
+        self._footer_entries_label = FooterEntriesLabel("Entries: 0")
         self._footer_entries_label.setObjectName("footerEntries")
-        self._footer_entries_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
 
+        toggle_layout = FooterCountsLayout(self._footer_entries_label, gap=16, min_gap=6, parent=toggle_container)
+        toggle_layout.setContentsMargins(0, 0, 0, 0)
         toggle_layout.addWidget(self._footer_entries_label)
-        states = list(TOGGLE_STATES)
-        if states:
-            toggle_layout.addSpacing(toggle_gap)
-        for index, state in enumerate(states):
+        for state in TOGGLE_STATES:
             toggle_layout.addWidget(self._create_state_toggle(state))
-            if index < len(states) - 1:
-                toggle_layout.addSpacing(toggle_gap)
 
         layout.addWidget(status_container)
         layout.addWidget(self._progress, stretch=2)
@@ -3621,7 +3784,7 @@ class RegistrySentinel(QMainWindow):
             "Entries: 88888 (hidden 88888) · "
             + STATE_CONFIG[MISMATCH_STATE]["label"].format(count=88888)
         )
-        self._footer_entries_label.setFixedWidth(fm.horizontalAdvance(widest))
+        self._footer_entries_label.reserve_width(fm.horizontalAdvance(widest))
 
         fm = QFontMetrics(FONT_SEGOE_BOLD_8)
         samples = [STATE_CONFIG[state]["label"].format(count=88888) for state in TOGGLE_STATES]
@@ -4160,12 +4323,8 @@ class RegistrySentinel(QMainWindow):
             hidden_count = entry_count - len(visible_ids)
             extra = f" (hidden {hidden_count})" if hidden_count else ""
             list_errors = totals_by_category[MISMATCH_STATE]
-            if list_errors:
-                extra += (
-                    f' · <span style="color:{MISMATCH_COLOR}">'
-                    f'{STATE_CONFIG[MISMATCH_STATE]["label"].format(count=list_errors)}</span>'
-                )
-            self._footer_entries_label.setText(f"Entries: {len(visible_ids)}{extra}")
+            errors = STATE_CONFIG[MISMATCH_STATE]["label"].format(count=list_errors) if list_errors else ""
+            self._footer_entries_label.set_counts(f"Entries: {len(visible_ids)}{extra}", errors)
             self._update_toggle_labels(totals_by_category)
             self._update_empty_message()
             self._update_action_states()
