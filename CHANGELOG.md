@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2
+
+- Fixed the column headers and the bottom row of the table showing square corners past its rounded border.
+
 ## 1.6.1
 
 - Fixed the Compliant switch covering the List Error count when the window is narrow.

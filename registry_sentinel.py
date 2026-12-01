@@ -64,6 +64,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QPolygon,
+    QRegion,
     QShortcut,
     QTextDocument,
 )
@@ -100,7 +101,7 @@ from PyQt6.QtWidgets import (
 
 
 LOG_FILENAME = "sentinel.log"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 logger = logging.getLogger(__name__)
 _qt_logger = logging.getLogger("PyQt6")
 
@@ -2411,6 +2412,10 @@ EMPTY_ALL_HIDDEN_HINT = "The search, the switches below or the Type filter are h
 EMPTY_ALL_COMPLIANT_TITLE = "All entries are compliant"
 EMPTY_ALL_COMPLIANT_HINT = "Switch on Compliant below to list them"
 
+TABLE_CORNER_RADIUS = 10
+TABLE_BACKDROP_COLOR = "#0f172a"
+TABLE_BORDER_COLOR = "#4094a3b8"
+
 TOGGLE_TEXT_ON_COLOR = "#e2e8f0"
 TOGGLE_TEXT_OFF_COLOR = "#94a3b8"
 TOGGLE_GLOW_ALPHA = 0.35
@@ -2677,10 +2682,47 @@ class StyledHeader(QHeaderView):
         painter.restore()
 
 
+class TableCorners(QWidget):
+    def __init__(self, table: QWidget) -> None:
+        super().__init__(table)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def follow(self) -> None:
+        width, height = self.parentWidget().width(), self.parentWidget().height()
+        self.setGeometry(0, 0, width, height)
+        size = TABLE_CORNER_RADIUS
+        region = QRegion()
+        for x, y in ((0, 0), (width - size, 0), (0, height - size), (width - size, height - size)):
+            region = region.united(QRegion(x, y, size, size))
+        self.setMask(region)
+        self.raise_()
+
+    def paintEvent(self, event) -> None:
+        bounds = QRectF(self.rect())
+        outside = QPainterPath()
+        outside.addRect(bounds)
+        inside = QPainterPath()
+        inside.addRoundedRect(bounds.adjusted(1, 1, -1, -1), TABLE_CORNER_RADIUS - 1, TABLE_CORNER_RADIUS - 1)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(outside.subtracted(inside), QColor(TABLE_BACKDROP_COLOR))
+        painter.setPen(QPen(QColor(TABLE_BORDER_COLOR), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        radius = TABLE_CORNER_RADIUS - 0.5
+        painter.drawRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        painter.end()
+
+
 class SentinelTable(QTableWidget):
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self._empty_message: tuple[str, str, str, str] = ("", "", "", EMPTY_GLYPH_COLOR)
+        self._corners = TableCorners(self)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._corners.follow()
 
     def set_empty_message(self, glyph: str, title: str, hint: str, color: str = EMPTY_GLYPH_COLOR) -> None:
         message = (glyph, title, hint, color)
