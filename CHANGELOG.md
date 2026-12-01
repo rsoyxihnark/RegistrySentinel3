@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+- Reset View is now greyed out while the window, columns, switches, filters and search are all at their defaults.
+- Reset View now also restores a maximized window to the default window size.
+
 ## 1.6.2
 
 - Fixed the column headers and the bottom row of the table showing square corners past its rounded border.

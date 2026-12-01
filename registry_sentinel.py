@@ -101,7 +101,7 @@ from PyQt6.QtWidgets import (
 
 
 LOG_FILENAME = "sentinel.log"
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 logger = logging.getLogger(__name__)
 _qt_logger = logging.getLogger("PyQt6")
 
@@ -1930,6 +1930,7 @@ DEFAULT_COLUMN_WIDTHS: dict[str, int] = {name: width for name, width in COLUMN_C
 UID_COLUMN, SELECT_COLUMN, PATH_COLUMN, VALUE_COLUMN, TYPE_COLUMN, EXPECTED_COLUMN, ACTUAL_COLUMN, DETAILS_COLUMN = range(len(TABLE_HEADERS))
 
 DEFAULT_WINDOW_SIZE: tuple[int, int] = (1504, 722)
+WINDOW_POS_TOLERANCE = 2
 
 STATUS_STYLE_BASE = "font-size: 18px; font-weight: 700;"
 STATUS_STYLES: dict[str, tuple[str, Optional[str], str]] = {
@@ -2105,6 +2106,12 @@ QToolBar QToolButton[colorRole="secondary"]:hover {
 
 QToolBar QToolButton[colorRole="secondary"]:pressed {
     background-color: rgba(100, 116, 139, 0.45);
+}
+
+QToolBar QToolButton[colorRole="secondary"]:disabled {
+    background-color: rgba(148, 163, 184, 0.10);
+    color: rgba(226, 232, 240, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 QTableWidget {
@@ -3381,6 +3388,11 @@ class RegistrySentinel(QMainWindow):
         self._search_debounce_timer.setInterval(150)
         self._search_debounce_timer.timeout.connect(self._apply_filters)
 
+        self._view_check_timer = QTimer(self)
+        self._view_check_timer.setSingleShot(True)
+        self._view_check_timer.setInterval(0)
+        self._view_check_timer.timeout.connect(self._update_reset_view)
+
     def _init_ui(self) -> None:
         self._toolbar = self._build_toolbar()
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._toolbar)
@@ -3410,6 +3422,7 @@ class RegistrySentinel(QMainWindow):
             setattr(self, attr, shortcut)
 
         self._update_action_states()
+        self._view_check_timer.start()
 
     def _build_toolbar(self) -> QToolBar:
         toolbar = QToolBar("Main")
@@ -3436,7 +3449,7 @@ class RegistrySentinel(QMainWindow):
             ActionSpec("scan", "Run Scan", self._start_scan, attr="_act_run_scan", shortcut="F5", role="warning", tooltip="F5 · Scan all loaded entries against the current registry"),
             ActionSpec("check_box", "Apply Selected", lambda: self._start_apply(selected_only=True), attr="_act_apply_selected", role="success", tooltip="Apply registry fixes to visible non-compliant entries you have ticked"),
             ActionSpec("check_all", "Apply All", lambda: self._start_apply(selected_only=False), attr="_act_apply_all", role="success", tooltip="Apply registry fixes to all visible non-compliant entries"),
-            ActionSpec("reset", "Reset View", self._reset_view, tooltip="Restore the default window size, columns, filters and search"),
+            ActionSpec("reset", "Reset View", self._reset_view, attr="_act_reset_view", tooltip="Restore the default window size, columns, filters and search"),
             ActionSpec("log", "View Log", self._view_log, tooltip="Open the Registry Sentinel log file"),
             ActionSpec("export", "Export CSV Report", self._export_csv, tooltip="Save every entry that is not compliant to a CSV file"),
         ]
@@ -3970,6 +3983,7 @@ class RegistrySentinel(QMainWindow):
             if width > 0:
                 self._column_widths[header_name] = width
         self._settings_save_timer.start(SETTINGS_SAVE_DELAY_MS)
+        self._view_check_timer.start()
 
     def _apply_saved_column_widths(self) -> None:
         if not self._column_widths:
@@ -4010,15 +4024,54 @@ class RegistrySentinel(QMainWindow):
         self._center_on_primary(self._pending_window_size)
         self._pending_window_size = None
 
-    def _center_on_primary(self, size: QSize) -> None:
+    @staticmethod
+    def _primary_centered_pos(size: QSize) -> QPoint:
         screen = QApplication.primaryScreen()
         if screen is None:
-            self.move(0, 0)
-            return
+            return QPoint(0, 0)
         available = screen.availableGeometry()
         x = available.x() + max((available.width() - size.width()) // 2, 0)
         y = available.y() + max((available.height() - size.height()) // 2, 0)
-        self.move(x, y)
+        return QPoint(x, y)
+
+    def _center_on_primary(self, size: QSize) -> None:
+        self.move(self._primary_centered_pos(size))
+
+    def _window_geometry_is_default(self) -> bool:
+        if self.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+            return False
+        default = QSize(*DEFAULT_WINDOW_SIZE)
+        screen = QApplication.primaryScreen()
+        room = screen.availableGeometry().size() if screen is not None else default
+        size = self.size()
+        for actual, wanted, limit in (
+            (size.width(), default.width(), room.width()),
+            (size.height(), default.height(), room.height()),
+        ):
+            if actual != wanted and not limit <= actual < wanted:
+                return False
+        offset = self.pos() - self._primary_centered_pos(default)
+        return abs(offset.x()) <= WINDOW_POS_TOLERANCE and abs(offset.y()) <= WINDOW_POS_TOLERANCE
+
+    def _view_is_default(self) -> bool:
+        return (
+            self._window_geometry_is_default()
+            and all(self._column_widths.get(name) == width for name, width in DEFAULT_COLUMN_WIDTHS.items())
+            and all(
+                self.table.isColumnHidden(col) == (col == TYPE_COLUMN)
+                for col in range(self.table.columnCount())
+            )
+            and self._operation_visibility == DEFAULT_OPERATION_VISIBILITY
+            and all(
+                self._state_toggles[state].isChecked() == STATE_CONFIG[state]["default"]
+                for state in TOGGLE_STATES
+            )
+            and not self._inline_find_input.text()
+        )
+
+    def _update_reset_view(self) -> None:
+        if not self.isMinimized():
+            self._act_reset_view.setEnabled(not self._view_is_default())
 
     def _serialize_operation_filter(self) -> str:
         return ",".join(
@@ -4318,6 +4371,7 @@ class RegistrySentinel(QMainWindow):
         return {state: self._state_toggles[state].isChecked() for state in TOGGLE_STATES}
 
     def _apply_filters(self) -> None:
+        self._view_check_timer.start()
         query = self._search_query()
         normalized_query = query.casefold()
         state_visibility = self._state_visibility()
@@ -4746,6 +4800,8 @@ class RegistrySentinel(QMainWindow):
         self._open_external_path(log_path, label="Log", missing_message=f"Log file not found:\n{log_path}")
 
     def _reset_view(self) -> None:
+        if self.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+            self.showNormal()
         self._pending_window_size = QSize(*DEFAULT_WINDOW_SIZE)
         self._pending_window_pos = None
         self._apply_pending_window_size()
@@ -5155,6 +5211,19 @@ class RegistrySentinel(QMainWindow):
                 pass
             self._live_workers.discard(worker)
 
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._view_check_timer.start()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._view_check_timer.start()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._view_check_timer.start()
 
     def closeEvent(self, event) -> None:
         self._drain_live_workers()
